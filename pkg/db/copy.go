@@ -1,46 +1,26 @@
 package db
 
 import (
-	"bufio"
+	"context"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/daangn/dynamoutil/pkg/config"
+	aurora "github.com/logrusorgru/aurora"
 	"github.com/rs/zerolog/log"
-
-	. "github.com/logrusorgru/aurora"
 )
 
 // Copy copy dynamodb items from origin to target table.
 // This performs BatchGetItems from origin dynamodb table, and
 // BatchPutItems to target dynamodb table.
 func Copy(cfg *config.DynamoDBCopyConfig) error {
-	fmt.Println(
-		Bold(Green("Origin")),
-		BrightBlue("region: ").String()+cfg.Origin.Region+" ",
-		BrightBlue("table: ").String()+cfg.Origin.TableName+" ",
-		BrightBlue("endpoint: ").String()+cfg.Origin.Endpoint,
-	)
-	fmt.Println(
-		Bold(Green("Target")),
-		BrightBlue("region: ").String()+cfg.Target.Region+" ",
-		BrightBlue("table: ").String()+cfg.Target.TableName+" ",
-		BrightBlue("endpoint: ").String()+cfg.Target.Endpoint,
-	)
-
-	fmt.Printf("\nAre you sure about copying all items from %s? [Y/n] ", BrightBlue(cfg.Origin.TableName))
-	yn, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-	if strings.Trim(yn, "\n") != "Y" {
-		fmt.Println(Green("Goodbye👋"))
-		return nil
-	}
-	fmt.Print("\n")
+	ctx := context.TODO()
 
 	originDB, err := new(cfg.Origin)
 	if err != nil {
@@ -51,66 +31,65 @@ func Copy(cfg *config.DynamoDBCopyConfig) error {
 		log.Fatal().Err(err).Msg("Failed to connect to target database. Check .dynamoutil.yaml or target database status")
 	}
 
-	oo, err := originDB.DescribeTable(&dynamodb.DescribeTableInput{
+	oo, err := originDB.DescribeTable(ctx, &dynamodb.DescribeTableInput{
 		TableName: &cfg.Origin.TableName,
 	})
 	if err != nil {
 		log.Fatal().Err(err).Msg("Origin table does not exist")
 	}
 
-	_, err = targetDB.DescribeTable(&dynamodb.DescribeTableInput{
+	_, err = targetDB.DescribeTable(ctx, &dynamodb.DescribeTableInput{
 		TableName: &cfg.Target.TableName,
 	})
 	if err != nil {
 		if strings.Contains(err.Error(), "ResourceNotFoundException") {
-			fmt.Printf("\nTable does not exist on <%s>.\nDo you want to create %s table at target endpoint?[Y/n] ",
-				BrightBlue(fmt.Sprintf("%s %s %s", cfg.Target.Region, cfg.Target.TableName, cfg.Target.Endpoint)),
-				BrightBlue(cfg.Target.TableName),
-			)
-			yn, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-			if strings.Trim(yn, "\n") != "Y" {
-				fmt.Println("Goodbye~ 👋")
-				return nil
+			// Target table doesn't exist, create it if billing config is provided
+			if cfg.BillingConfig == nil {
+				return fmt.Errorf("target table does not exist and no billing configuration provided")
 			}
 
 			cti := &dynamodb.CreateTableInput{
 				KeySchema:            oo.Table.KeySchema,
 				AttributeDefinitions: oo.Table.AttributeDefinitions,
-				BillingMode:          oo.Table.BillingModeSummary.BillingMode,
 				TableName:            &cfg.Target.TableName,
 			}
 
-			wcu := oo.Table.ProvisionedThroughput.WriteCapacityUnits
-			if *wcu < 1 {
-				wcu = aws.Int64(1)
-			}
-
-			rcu := oo.Table.ProvisionedThroughput.ReadCapacityUnits
-			if *rcu < 1 {
-				rcu = aws.Int64(1)
-			}
-			cti.ProvisionedThroughput = &dynamodb.ProvisionedThroughput{
-				ReadCapacityUnits:  rcu,
-				WriteCapacityUnits: wcu,
+			// Set billing mode from configuration
+			if cfg.BillingConfig.BillingMode == "ON_DEMAND" {
+				cti.BillingMode = types.BillingModePayPerRequest
+			} else {
+				cti.BillingMode = types.BillingModeProvisioned
+				if cfg.BillingConfig.ReadCapacityUnits != nil && cfg.BillingConfig.WriteCapacityUnits != nil {
+					cti.ProvisionedThroughput = &types.ProvisionedThroughput{
+						ReadCapacityUnits:  cfg.BillingConfig.ReadCapacityUnits,
+						WriteCapacityUnits: cfg.BillingConfig.WriteCapacityUnits,
+					}
+				} else {
+					return fmt.Errorf("provisioned mode requires read and write capacity units")
+				}
 			}
 
 			if len(oo.Table.GlobalSecondaryIndexes) > 0 {
-				var gsi []*dynamodb.GlobalSecondaryIndex
+				var gsi []types.GlobalSecondaryIndex
 				for _, idx := range oo.Table.GlobalSecondaryIndexes {
-					gsi = append(gsi, &dynamodb.GlobalSecondaryIndex{
-						IndexName:             idx.IndexName,
-						KeySchema:             idx.KeySchema,
-						Projection:            idx.Projection,
-						ProvisionedThroughput: cti.ProvisionedThroughput,
-					})
+					newIdx := types.GlobalSecondaryIndex{
+						IndexName:  idx.IndexName,
+						KeySchema:  idx.KeySchema,
+						Projection: idx.Projection,
+					}
+					// Only set provisioned throughput for GSI if using PROVISIONED billing mode
+					if cti.BillingMode == types.BillingModeProvisioned {
+						newIdx.ProvisionedThroughput = cti.ProvisionedThroughput
+					}
+					gsi = append(gsi, newIdx)
 				}
 				cti.GlobalSecondaryIndexes = gsi
 			}
 
 			if len(oo.Table.LocalSecondaryIndexes) > 0 {
-				var lsi []*dynamodb.LocalSecondaryIndex
+				var lsi []types.LocalSecondaryIndex
 				for _, idx := range oo.Table.LocalSecondaryIndexes {
-					lsi = append(lsi, &dynamodb.LocalSecondaryIndex{
+					lsi = append(lsi, types.LocalSecondaryIndex{
 						IndexName:  idx.IndexName,
 						KeySchema:  idx.KeySchema,
 						Projection: idx.Projection,
@@ -119,17 +98,19 @@ func Copy(cfg *config.DynamoDBCopyConfig) error {
 				cti.LocalSecondaryIndexes = lsi
 			}
 
-			_, err := targetDB.CreateTable(cti)
+			fmt.Printf("Creating target table %s...\n", aurora.BrightBlue(cfg.Target.TableName))
+			_, err := targetDB.CreateTable(ctx, cti)
 			if err != nil {
-				log.Fatal().Err(err).Msg("Failed to create target dynamodb")
+				return fmt.Errorf("failed to create target table: %w", err)
 			}
+			fmt.Println(aurora.Green("✓ Target table created successfully"))
 		} else {
-			log.Fatal().Err(err).Msg("Failed to describe target dynamodb table")
+			return fmt.Errorf("failed to describe target table: %w", err)
 		}
 	}
 
 	fmt.Println()
-	var lastKey map[string]*dynamodb.AttributeValue
+	var lastKey map[string]types.AttributeValue
 
 	wg := sync.WaitGroup{}
 	now := time.Now()
@@ -138,14 +119,14 @@ func Copy(cfg *config.DynamoDBCopyConfig) error {
 	go func() {
 		for {
 			time.Sleep(time.Millisecond * 100)
-			fmt.Printf("\r\tTime spent: %.1f. Read %d items, Writes %d items. %.2f items/s", time.Since(now).Seconds(), Blue(readOps), Blue(ops), Blue(float64(ops)/(time.Since(now).Seconds())))
+			fmt.Printf("\r\tTime spent: %.1f. Read %d items, Writes %d items. %.2f items/s", time.Since(now).Seconds(), aurora.Blue(readOps), aurora.Blue(ops), aurora.Blue(float64(ops)/(time.Since(now).Seconds())))
 		}
 	}()
 
 	for {
-		o, err := originDB.Scan(&dynamodb.ScanInput{
+		o, err := originDB.Scan(ctx, &dynamodb.ScanInput{
 			TableName:         &cfg.Origin.TableName,
-			Limit:             aws.Int64(2500),
+			Limit:             aws.Int32(2500),
 			ExclusiveStartKey: lastKey,
 		})
 		if err != nil {
@@ -154,19 +135,19 @@ func Copy(cfg *config.DynamoDBCopyConfig) error {
 		atomic.AddInt32(&readOps, int32(len(o.Items)))
 
 		var (
-			chunks [][]*dynamodb.WriteRequest
-			wrs    []*dynamodb.WriteRequest
+			chunks [][]types.WriteRequest
+			wrs    []types.WriteRequest
 		)
 		cnt := len(o.Items)
 		for i, item := range o.Items {
-			wrs = append(wrs, &dynamodb.WriteRequest{
-				PutRequest: &dynamodb.PutRequest{
+			wrs = append(wrs, types.WriteRequest{
+				PutRequest: &types.PutRequest{
 					Item: item,
 				},
 			})
 			if (i+1)%25 == 0 || i == cnt-1 {
 				chunks = append(chunks, wrs)
-				wrs = []*dynamodb.WriteRequest{}
+				wrs = []types.WriteRequest{}
 			}
 		}
 
@@ -175,7 +156,7 @@ func Copy(cfg *config.DynamoDBCopyConfig) error {
 			defer wg.Done()
 
 			for _, ch := range chunks {
-				batchWrite(targetDB, map[string][]*dynamodb.WriteRequest{
+				batchWrite(ctx, targetDB, map[string][]types.WriteRequest{
 					cfg.Target.TableName: ch,
 				})
 				atomic.AddInt32(&ops, int32(len(ch)))
@@ -196,10 +177,10 @@ func Copy(cfg *config.DynamoDBCopyConfig) error {
 
 	fmt.Print("\n\n")
 	fmt.Printf("Copied %d items of %s table.\nExecution Time: %.2f seconds\nAvg: %.2f ops/s\n",
-		Green(ops),
-		BrightBlue(cfg.Origin.TableName),
-		Green(since.Seconds()),
-		Green(float64(ops)/since.Seconds()),
+		aurora.Green(ops),
+		aurora.BrightBlue(cfg.Origin.TableName),
+		aurora.Green(since.Seconds()),
+		aurora.Green(float64(ops)/since.Seconds()),
 	)
 	return nil
 }

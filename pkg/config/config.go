@@ -3,10 +3,9 @@ package config
 import (
 	"fmt"
 
+	aurora "github.com/logrusorgru/aurora"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/viper"
-
-	. "github.com/logrusorgru/aurora"
 )
 
 // Config represents a global configuration
@@ -71,11 +70,19 @@ type DynamoDBRenameConfig struct {
 	Rename  []RenameAttribute `mapstructure:"rename"`
 }
 
+// TableBillingConfig represents billing configuration for table creation
+type TableBillingConfig struct {
+	BillingMode        string `mapstructure:"billingMode"` // "ON_DEMAND" or "PROVISIONED"
+	ReadCapacityUnits  *int64 `mapstructure:"readCapacityUnits"`
+	WriteCapacityUnits *int64 `mapstructure:"writeCapacityUnits"`
+}
+
 // DynamoDBCopyConfig maps origin and target configs for DynamoDB
 type DynamoDBCopyConfig struct {
-	Service string          `mapstructure:"service"`
-	Origin  *DynamoDBConfig `mapstructure:"origin"`
-	Target  *DynamoDBConfig `mapstructure:"target"`
+	Service       string              `mapstructure:"service"`
+	Origin        *DynamoDBConfig     `mapstructure:"origin"`
+	Target        *DynamoDBConfig     `mapstructure:"target"`
+	BillingConfig *TableBillingConfig `mapstructure:"billingConfig"` // Optional: for target table creation
 }
 
 // DynamoDBDumpConfig maps dump configs for DynamoDB
@@ -132,5 +139,5 @@ func MustReadCfgFile() {
 	if err := viper.ReadInConfig(); err != nil {
 		log.Fatal().Err(err).Msgf("couldn't read the config file: %s", viper.ConfigFileUsed())
 	}
-	fmt.Println(Blue("Config file:" + viper.ConfigFileUsed() + "\n"))
+	fmt.Println(aurora.Blue("Config file:" + viper.ConfigFileUsed() + "\n"))
 }

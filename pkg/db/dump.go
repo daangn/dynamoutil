@@ -2,35 +2,38 @@ package db
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
 	"time"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/daangn/dynamoutil/pkg/config"
 	"github.com/daangn/dynamoutil/pkg/util"
+	aurora "github.com/logrusorgru/aurora"
 	"github.com/rs/zerolog/log"
-
-	. "github.com/logrusorgru/aurora"
 )
 
 // Dump make a file
 func Dump(cfg *config.DynamoDBDumpConfig) error {
+	ctx := context.TODO()
+
 	fmt.Println(
-		Bold(Green("service: ").String()+cfg.Service+" "),
-		BrightBlue("region: ").String()+cfg.DynamoDB.Region+" ",
-		BrightBlue("table: ").String()+cfg.DynamoDB.TableName+" ",
-		BrightBlue("endpoint: ").String()+cfg.DynamoDB.Endpoint+" ",
-		BrightBlue("output: ").String()+string(cfg.Output)+" ",
+		aurora.Bold(aurora.Green("service: ").String()+cfg.Service+" "),
+		aurora.BrightBlue("region: ").String()+cfg.DynamoDB.Region+" ",
+		aurora.BrightBlue("table: ").String()+cfg.DynamoDB.TableName+" ",
+		aurora.BrightBlue("endpoint: ").String()+cfg.DynamoDB.Endpoint+" ",
+		aurora.BrightBlue("output: ").String()+string(cfg.Output)+" ",
 	)
 
-	fmt.Printf("\nAre you sure about dumping all items from %s? [Y/n] ", BrightBlue(cfg.DynamoDB.TableName))
+	fmt.Printf("\nAre you sure about dumping all items from %s? [Y/n] ", aurora.BrightBlue(cfg.DynamoDB.TableName))
 	yn, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 	if strings.Trim(yn, "\n") != "Y" {
-		fmt.Println(Green("Goodbye👋"))
+		fmt.Println(aurora.Green("Goodbye👋"))
 		return nil
 	}
 	fmt.Print("\n")
@@ -55,16 +58,16 @@ func Dump(cfg *config.DynamoDBDumpConfig) error {
 	go func() {
 		for {
 			time.Sleep(time.Millisecond * 100)
-			fmt.Printf("\r    Writes %d items. %.2f items/s", Blue(ops), Blue(float64(ops)/(time.Since(now).Seconds())))
+			fmt.Printf("\r    Writes %d items. %.2f items/s", aurora.Blue(ops), aurora.Blue(float64(ops)/(time.Since(now).Seconds())))
 		}
 	}()
 
 	file.Write(cfg.Output.DumpPrefix())
-	var lastKey map[string]*dynamodb.AttributeValue
+	var lastKey map[string]types.AttributeValue
 	for {
-		o, err := remoteDB.Scan(&dynamodb.ScanInput{
+		o, err := remoteDB.Scan(ctx, &dynamodb.ScanInput{
 			TableName:         &cfg.DynamoDB.TableName,
-			Limit:             aws.Int64(10000),
+			Limit:             aws.Int32(10000),
 			ExclusiveStartKey: lastKey,
 		})
 		if err != nil {

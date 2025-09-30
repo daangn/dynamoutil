@@ -2,6 +2,7 @@ package db
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -9,12 +10,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/daangn/dynamoutil/pkg/config"
+	aurora "github.com/logrusorgru/aurora"
 	"github.com/rs/zerolog/log"
-
-	. "github.com/logrusorgru/aurora"
 )
 
 // RenameMetrics holds metrics for each rename operation.
@@ -25,17 +26,19 @@ type renameMetrics struct {
 
 // Rename reads before-after pairs from the YAML file and renames attributes in a DynamoDB table.
 func Rename(cfg *config.DynamoDBRenameConfig) error {
+	ctx := context.TODO()
+
 	fmt.Println(
-		Bold(Green("Target")),
-		BrightBlue("region: ").String()+cfg.Target.Region+" ",
-		BrightBlue("table: ").String()+cfg.Target.TableName+" ",
-		BrightBlue("endpoint: ").String()+cfg.Target.Endpoint,
+		aurora.Bold(aurora.Green("Target")),
+		aurora.BrightBlue("region: ").String()+cfg.Target.Region+" ",
+		aurora.BrightBlue("table: ").String()+cfg.Target.TableName+" ",
+		aurora.BrightBlue("endpoint: ").String()+cfg.Target.Endpoint,
 	)
 
-	fmt.Printf("\nAre you sure about renaming attributes in %s? [Y/n] ", BrightBlue(cfg.Target.TableName))
+	fmt.Printf("\nAre you sure about renaming attributes in %s? [Y/n] ", aurora.BrightBlue(cfg.Target.TableName))
 	yn, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 	if strings.Trim(yn, "\n") != "Y" {
-		fmt.Println(Green("Goodbye👋"))
+		fmt.Println(aurora.Green("Goodbye👋"))
 		return nil
 	}
 	fmt.Print("\n")
@@ -45,7 +48,7 @@ func Rename(cfg *config.DynamoDBRenameConfig) error {
 		log.Fatal().Err(err).Msg("Failed to connect to target database. Check .dynamoutil.yaml or target database status")
 	}
 
-	oo, err := targetDB.DescribeTable(&dynamodb.DescribeTableInput{
+	oo, err := targetDB.DescribeTable(ctx, &dynamodb.DescribeTableInput{
 		TableName: &cfg.Target.TableName,
 	})
 	if err != nil {
@@ -55,16 +58,16 @@ func Rename(cfg *config.DynamoDBRenameConfig) error {
 	// Extract the primary key attributes from the KeySchema
 	var partitionKey, sortKey string
 	for _, keyElement := range oo.Table.KeySchema {
-		if *keyElement.KeyType == "HASH" {
+		if keyElement.KeyType == types.KeyTypeHash {
 			partitionKey = *keyElement.AttributeName
-		} else if *keyElement.KeyType == "RANGE" {
+		} else if keyElement.KeyType == types.KeyTypeRange {
 			sortKey = *keyElement.AttributeName
 		}
 	}
 	fmt.Printf("Partition Key: %s, Sort Key: %s\n", partitionKey, sortKey)
 
 	fmt.Println()
-	var lastKey map[string]*dynamodb.AttributeValue
+	var lastKey map[string]types.AttributeValue
 
 	// Metrics for each rename operation
 	metrics := make(map[string]*renameMetrics)
@@ -81,15 +84,15 @@ func Rename(cfg *config.DynamoDBRenameConfig) error {
 	go func() {
 		for {
 			time.Sleep(time.Millisecond * 100)
-			fmt.Printf("\r\tTime spent: %.1f. Read %d items, Processed %d items. %.2f items/s", time.Since(now).Seconds(), Blue(readOps), Blue(ops), Blue(float64(ops)/(time.Since(now).Seconds())))
+			fmt.Printf("\r\tTime spent: %.1f. Read %d items, Processed %d items. %.2f items/s", time.Since(now).Seconds(), aurora.Blue(readOps), aurora.Blue(ops), aurora.Blue(float64(ops)/(time.Since(now).Seconds())))
 		}
 	}()
 
 	// Scan and process items
 	for {
-		o, err := targetDB.Scan(&dynamodb.ScanInput{
+		o, err := targetDB.Scan(ctx, &dynamodb.ScanInput{
 			TableName:         &cfg.Target.TableName,
-			Limit:             aws.Int64(2500),
+			Limit:             aws.Int32(2500),
 			ExclusiveStartKey: lastKey,
 		})
 		if err != nil {
@@ -98,10 +101,10 @@ func Rename(cfg *config.DynamoDBRenameConfig) error {
 		atomic.AddInt32(&readOps, int32(len(o.Items)))
 
 		var (
-			deleteChunks [][]*dynamodb.WriteRequest
-			putChunks    [][]*dynamodb.WriteRequest
-			deleteWrs    []*dynamodb.WriteRequest
-			putWrs       []*dynamodb.WriteRequest
+			deleteChunks [][]types.WriteRequest
+			putChunks    [][]types.WriteRequest
+			deleteWrs    []types.WriteRequest
+			putWrs       []types.WriteRequest
 		)
 
 		for _, item := range o.Items {
@@ -126,33 +129,33 @@ func Rename(cfg *config.DynamoDBRenameConfig) error {
 
 			atomic.AddInt32(&ops, 1)
 
-			key := map[string]*dynamodb.AttributeValue{
+			key := map[string]types.AttributeValue{
 				partitionKey: item[partitionKey],
 				sortKey:      item[sortKey],
 			}
 
 			// Prepare DeleteRequest and PutRequest
-			deleteRequest := &dynamodb.DeleteRequest{Key: key}
-			putRequest := &dynamodb.PutRequest{Item: item}
+			deleteRequest := &types.DeleteRequest{Key: key}
+			putRequest := &types.PutRequest{Item: item}
 
 			// Add the Delete request to deleteWrs
-			deleteWrs = append(deleteWrs, &dynamodb.WriteRequest{
+			deleteWrs = append(deleteWrs, types.WriteRequest{
 				DeleteRequest: deleteRequest,
 			})
 
 			// Add the Put request to putWrs
-			putWrs = append(putWrs, &dynamodb.WriteRequest{
+			putWrs = append(putWrs, types.WriteRequest{
 				PutRequest: putRequest,
 			})
 
 			// Batch in chunks of 25 requests as DynamoDB limits
 			if len(deleteWrs) >= 25 {
 				deleteChunks = append(deleteChunks, deleteWrs)
-				deleteWrs = []*dynamodb.WriteRequest{}
+				deleteWrs = []types.WriteRequest{}
 			}
 			if len(putWrs) >= 25 {
 				putChunks = append(putChunks, putWrs)
-				putWrs = []*dynamodb.WriteRequest{}
+				putWrs = []types.WriteRequest{}
 			}
 
 			// Record time taken for renaming this item
@@ -173,9 +176,9 @@ func Rename(cfg *config.DynamoDBRenameConfig) error {
 		// Process delete requests
 		for _, chunk := range deleteChunks {
 			wg.Add(1)
-			go func(chunk []*dynamodb.WriteRequest) {
+			go func(chunk []types.WriteRequest) {
 				defer wg.Done()
-				batchWrite(targetDB, map[string][]*dynamodb.WriteRequest{
+				batchWrite(ctx, targetDB, map[string][]types.WriteRequest{
 					cfg.Target.TableName: chunk,
 				})
 			}(chunk)
@@ -187,9 +190,9 @@ func Rename(cfg *config.DynamoDBRenameConfig) error {
 		// Process put requests
 		for _, chunk := range putChunks {
 			wg.Add(1)
-			go func(chunk []*dynamodb.WriteRequest) {
+			go func(chunk []types.WriteRequest) {
 				defer wg.Done()
-				batchWrite(targetDB, map[string][]*dynamodb.WriteRequest{
+				batchWrite(ctx, targetDB, map[string][]types.WriteRequest{
 					cfg.Target.TableName: chunk,
 				})
 			}(chunk)
@@ -209,26 +212,26 @@ func Rename(cfg *config.DynamoDBRenameConfig) error {
 
 	fmt.Print("\n\n")
 	fmt.Printf("Renamed %d items of %s table.\nExecution Time: %.2f seconds\nAvg: %.2f ops/s\n",
-		Green(ops),
-		BrightBlue(cfg.Target.TableName),
-		Green(since.Seconds()),
-		Green(float64(ops)/since.Seconds()),
+		aurora.Green(ops),
+		aurora.BrightBlue(cfg.Target.TableName),
+		aurora.Green(since.Seconds()),
+		aurora.Green(float64(ops)/since.Seconds()),
 	)
 
 	// Print metrics for each rename operation
 	fmt.Println("\nDetailed Rename Metrics:")
 	for key, metric := range metrics {
 		if metric.Count == 0 {
-			fmt.Printf("%s: No items changed\n", BrightBlue(key))
+			fmt.Printf("%s: No items changed\n", aurora.BrightBlue(key))
 			continue
 		}
 
 		avgTime := metric.Duration.Seconds() / float64(metric.Count)
 		fmt.Printf("%s: %d items changed, Total Time: %.2f seconds, Avg Time per item: %.4f seconds\n",
-			BrightBlue(key),
-			Green(metric.Count),
-			Green(metric.Duration.Seconds()),
-			Green(avgTime),
+			aurora.BrightBlue(key),
+			aurora.Green(metric.Count),
+			aurora.Green(metric.Duration.Seconds()),
+			aurora.Green(avgTime),
 		)
 	}
 
