@@ -1,5 +1,7 @@
 # Dynamoutil
 
+> This project is forked from [daangn/dynamoutil](https://github.com/daangn/dynamoutil)
+
 A powerful CLI tool for managing AWS DynamoDB tables with interactive mode support.
 
 ## Features
