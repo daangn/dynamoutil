@@ -1,0 +1,133 @@
+# golangci-lint configuration for version 2.x
+# See https://golangci-lint.run/usage/configuration/
+version: 2
+
+run:
+  timeout: 5m
+  tests: true
+  modules-download-mode: readonly
+
+linters:
+  # Enable most linters for comprehensive code quality checks
+  enable:
+    # Default linters (always enabled):
+    # errcheck, govet, ineffassign, staticcheck, unused
+
+    # Style & best practices
+    - misspell      # Find commonly misspelled words
+    - revive        # Fast, configurable linter
+    - gofmt         # Check code formatting
+    - goimports     # Check import formatting
+    - godot         # Check if comments end in a period
+    - dupword       # Check for duplicate words
+
+    # Security
+    - gosec         # Inspect code for security problems
+
+    # Bugs & correctness
+    - bodyclose     # Check HTTP response body is closed
+    - contextcheck  # Check context usage
+    - errorlint     # Check error wrapping
+    - durationcheck # Check duration multiplication
+    - copyloopvar   # Check loop variable copying
+
+    # Code quality
+    - gocritic      # Meta-linter with many checks
+    - goconst       # Find repeated strings
+    - gocyclo       # Check cyclomatic complexity
+    - funlen        # Check function length
+    - nestif        # Check deeply nested if statements
+
+    # Code organization
+    - decorder      # Check declaration order
+    - grouper       # Analyze expression groups
+
+    # Simplification
+    - unconvert     # Remove unnecessary type conversions
+    - unparam       # Find unused function parameters
+
+linters-settings:
+  errcheck:
+    check-blank: false
+    check-type-assertions: false
+
+  govet:
+    settings:
+      shadow:
+        strict: false
+
+  staticcheck:
+    checks: ["all"]
+
+  revive:
+    rules:
+      - name: var-naming
+        disabled: true
+      - name: dot-imports
+        disabled: false
+
+  funlen:
+    lines: 150
+    statements: 80
+
+  gocyclo:
+    min-complexity: 20
+
+  nestif:
+    min-complexity: 5
+
+  gocritic:
+    enabled-checks:
+      - appendAssign
+      - assignOp
+      - boolExprSimplify
+      - builtinShadow
+      - captLocal
+      - caseOrder
+      - defaultCaseOrder
+      - dupArg
+      - dupBranchBody
+      - dupCase
+      - elseif
+      - emptyFallthrough
+      - emptyStringTest
+      - equalFold
+      - flagDeref
+      - ifElseChain
+      - indexAlloc
+      - methodExprCall
+      - rangeExprCopy
+      - rangeValCopy
+      - regexpMust
+      - singleCaseSwitch
+      - sloppyLen
+      - stringXbytes
+      - switchTrue
+      - typeAssertChain
+      - typeSwitchVar
+      - underef
+      - unlambda
+      - unnecessaryBlock
+      - unslice
+      - valSwap
+      - weakCond
+      - wrapperFunc
+      - yodaStyleExpr
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+
+  exclude-rules:
+    # Exclude some linters from running on tests files
+    - path: _test\.go
+      linters:
+        - errcheck
+        - gosec
+
+output:
+  formats:
+    colored-line-number:
+      path: stdout
+  print-issued-lines: true
+  print-linter-name: true
